@@ -241,6 +241,7 @@ svg{display:block;width:100%;height:auto}
 .sum-block{margin-top:16px}
 .decision.is-go{border-left:5px solid var(--pass);background:var(--pass-soft)}
 .decision.is-cond{border-left:5px solid var(--caution);background:var(--caution-soft)}
+.decision.is-no{border-left:5px solid var(--fail);background:var(--fail-soft)}
 .decision.is-data{border-left:5px solid var(--accent);background:var(--accent-soft)}
 dialog#savedDlg{width:min(920px,94vw);border:1px solid var(--line);border-radius:8px;padding:18px 20px;background:var(--surface);color:var(--ink);box-shadow:var(--shadow)}
 dialog#savedDlg::backdrop{background:rgba(16,23,34,.45)}
@@ -343,7 +344,7 @@ dialog#savedDlg::backdrop{background:rgba(16,23,34,.45)}
 /* ---------------- state ---------------- */
 const BLANK={name:"",status:"",category:"",subcategory:"",solution:"",solutionSource:"",other:"",specs:"",equipment:"",location:"",phone:"",phoneCountryCode:"+91",date:new Date().toISOString().slice(0,10),officer:"",
 elig:[null,null,null,null,null], revenue:[0,0,0], revenuePost:[0,0,0], costs:[0,0,0,0,0,0,0,0], costsPost:[0,0,0,0,0,0,0,0],
-capex:0,solutionCost:0,energyCost:0,otherCapitalCost:0,cycles:12,life:10,contribAvailable:0,rate:.16,intSub:0,subsidyDecided:"No",subsidyPct:.30,loanPct:.50,newRepayShare:.80,maintPct:.01,stress:.25,dscr:1.30,
+capex:0,solutionCost:0,energyCost:0,otherCapitalCost:0,cycles:12,life:10,contribAvailable:0,rate:.16,intSub:0,subsidyDecided:"No",subsidyPct:.30,loanPct:.50,newRepayShare:.80,existRepayShare:1,maintPct:.01,stress:.25,dscr:1.30,
 existingExtraExpenses:0,newMonthlyExpenses:0,
 bankBenPct:0,bankBenBase:"cost",bankEqPct:0,bankEqBase:"cost",
 sc:null,va:null,_id:null,
@@ -355,8 +356,9 @@ function normalise(o){
  if(o&&typeof o==="object") Object.assign(s,o);
  s.systemSpecs=Object.assign(structuredClone(BLANK.systemSpecs),(o&&o.systemSpecs)||{});
  ["elig","revenue","revenuePost","costs","costsPost"].forEach(k=>{if(!Array.isArray(s[k])||s[k].length!==BLANK[k].length)s[k]=structuredClone(BLANK[k])});
- ["capex","solutionCost","energyCost","otherCapitalCost","life","contribAvailable","rate","intSub","subsidyPct","loanPct","maintPct","stress","dscr","existingExtraExpenses","newMonthlyExpenses","bankBenPct","bankEqPct"].forEach(k=>{s[k]=Number.isFinite(+s[k])?+s[k]:BLANK[k]});
- s.newRepayShare=0.80; s.cycles=12;
+ ["capex","solutionCost","energyCost","otherCapitalCost","life","contribAvailable","rate","intSub","subsidyPct","loanPct","maintPct","stress","dscr","existingExtraExpenses","newMonthlyExpenses","bankBenPct","bankEqPct","newRepayShare","existRepayShare"].forEach(k=>{s[k]=Number.isFinite(+s[k])?+s[k]:BLANK[k]});
+ s.cycles=12;
+ ["newRepayShare","existRepayShare"].forEach(k=>{if(!(s[k]>=0&&s[k]<=1))s[k]=BLANK[k]});
  if(s.dscr<1) s.dscr=1;
  if(s.subsidyDecided!=="Yes") s.subsidyDecided="No";
  s.capex=num(s.solutionCost)+num(s.energyCost)+num(s.otherCapitalCost);
@@ -428,107 +430,125 @@ const esc=s=>String(s??"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&
 function pmt(r,n,pv){return n<=0?NaN:(r?pv*r/(1-Math.pow(1+r,-n)):pv/n)}
 function pv(r,n,p){return n<=0?NaN:(r?p*(1-Math.pow(1+r,-n))/r:p*n)}
 
-/* ---------------- core calculation ---------------- */
+/* ---------------- core calculation ----------------
+   Money is rounded to whole rupees at each step so the working shown on screen adds up exactly.
+   The maximum EMI and the affordable loan are rounded down, so the tool never overstates what the end user can carry. */
+const R=x=>Math.round(x);
 function calc(s=S){
  const isNew=s.status==="New business", isExist=s.status==="Existing business";
- const sum=a=>a.reduce((x,y)=>x+num(y),0);
- const capex=num(s.capex);
+ const sum=a=>R(a.reduce((x,y)=>x+num(y),0));
+ const capex=R(num(s.capex));
  const preRev=isNew?0:sum(s.revenue), postRev=sum(s.revenuePost);
  const preCost=isNew?0:sum(s.costs), postOpCost=sum(s.costsPost);
- const maint=capex*s.maintPct/12;
- const extra=isExist?num(s.existingExtraExpenses):num(s.newMonthlyExpenses);
+ const maint=R(capex*s.maintPct/12);
+ const extra=R(isExist?num(s.existingExtraExpenses):num(s.newMonthlyExpenses));
  const postCost=postOpCost+maint+extra;
  const preProfit=isNew?0:preRev-preCost, postProfit=postRev-postCost, improvement=postProfit-preProfit;
- const share=isExist?1:s.newRepayShare;
- const repaymentBase=isExist?Math.max(0,improvement):Math.max(0,postProfit)*share;
- // Step 1: stress haircut on the repayment source
- const stressAmt=repaymentBase*s.stress, afterStress=repaymentBase-stressAmt;
- // Step 2: DSCR applied to the value after the haircut
- const maxEmi=s.dscr>0?Math.max(0,afterStress/s.dscr):0;
- const effRate=Math.max(0,s.rate-s.intSub), r=effRate/12, n=Math.round(12*s.life*100)/100;
- const affordableLoan=maxEmi>0?Math.max(0,pv(r,n,maxEmi)):0;
- const loanCap=Math.min(capex*s.loanPct,capex);
- const avail=num(s.contribAvailable);
- // Recommended subsidy from repayment capacity
- const recLoan=Math.min(loanCap,affordableLoan);
- const recContrib=Math.min(avail,Math.max(0,capex-recLoan));
- const recSubsidy=Math.max(0,capex-recLoan-recContrib);
+ // Repayment source: an editable share of additional profit (existing) or of net available profit (new)
+ const share=isExist?s.existRepayShare:s.newRepayShare;
+ const shareBase=isExist?Math.max(0,improvement):Math.max(0,postProfit);
+ const repaymentBase=R(shareBase*share);
+ // Stress haircut first, then DSCR on the value left after the haircut
+ const stressAmt=R(repaymentBase*s.stress), afterStress=repaymentBase-stressAmt;
+ const maxEmi=s.dscr>0?Math.max(0,Math.floor(afterStress/s.dscr)):0;
+ const effRate=Math.max(0,s.rate-s.intSub), r=effRate/12, n=Math.max(1,Math.round(12*s.life));
+ const affordableLoan=maxEmi>0?Math.max(0,Math.floor(pv(r,n,maxEmi))):0;
+ const loanCap=R(Math.min(capex*s.loanPct,capex));
+ const avail=R(num(s.contribAvailable));
  const decided=s.subsidyDecided==="Yes";
- let subsidy,loan,self,gap;
+ const agreedSubsidy=decided?R(Math.min(capex*s.subsidyPct,capex)):0;
+ // Proposed loan = the bank loan share, but never more than the cost left after an agreed subsidy
+ const proposedLoan=decided?Math.min(loanCap,Math.max(0,capex-agreedSubsidy)):loanCap;
+ const emiProposed=proposedLoan>0?R(pmt(r,n,proposedLoan)):0;
+ const loanAffordable=proposedLoan<=affordableLoan;
+ const loan=Math.min(proposedLoan,affordableLoan);
+ const shortfall=proposedLoan-loan;              // part of the proposed loan the end user cannot repay
+ // Recommended subsidy: cost left after the loan the end user can repay and the contribution available
+ const recContrib=Math.min(avail,Math.max(0,capex-loan));
+ const recSubsidy=Math.max(0,capex-loan-recContrib);
+ let subsidy,self,gap,baseContrib;
  if(decided){
-   subsidy=Math.min(capex*s.subsidyPct,capex);
-   loan=Math.min(loanCap,affordableLoan,Math.max(0,capex-subsidy));
-   self=Math.max(0,capex-subsidy-loan);
+   subsidy=agreedSubsidy;
+   baseContrib=Math.max(0,capex-subsidy-proposedLoan);   // cost not covered by subsidy and proposed loan
+   self=capex-subsidy-loan;                               // = base contribution + shortfall
    gap=Math.max(0,self-avail);
- } else { subsidy=recSubsidy; loan=recLoan; self=recContrib; gap=0; }
+ } else { subsidy=recSubsidy; self=recContrib; gap=0; baseContrib=Math.max(0,capex-proposedLoan); }
  let limitedBy="no loan";
- if(loan>0){
-   const lims=[["repayment capacity",affordableLoan],["bank loan share",loanCap]];
-   if(decided) lims.push(["cost left after subsidy",Math.max(0,capex-subsidy)]);
-   limitedBy=lims.reduce((a,b)=>b[1]<a[1]?b:a)[0];
- }
- const emi=loan>0?pmt(r,n,loan):0;
+ if(loan>0) limitedBy=!loanAffordable?"repayment capacity":(decided&&proposedLoan<loanCap?"cost left after subsidy":"bank loan share");
+ const emi=loan>0?R(pmt(r,n,loan)):0;
  const totalRepaid=emi*n, totalInterest=loan>0?totalRepaid-loan:0;
  const base=k=>k==="loan"?loan:k==="contrib"?self:capex;
- const bankBen=base(s.bankBenBase)*s.bankBenPct, bankEq=base(s.bankEqBase)*s.bankEqPct;
+ const bankBen=R(base(s.bankBenBase)*s.bankBenPct), bankEq=R(base(s.bankEqBase)*s.bankEqPct);
  let result,why,kind;
+ const affLine=loanAffordable?"":" The proposed loan of "+E(proposedLoan)+" is not affordable, so the loan is cut to "+E(loan)+".";
  if(!s.status){result="SELECT BUSINESS STATUS";why="Select Existing business or New business first.";kind="data"}
  else if(!(capex>0)){result="PENDING ASSESSMENT";why="Enter the capital costs to size the financing.";kind="data"}
- else if(maxEmi<=0){result="NO REPAYMENT CAPACITY";why="After the stress haircut and DSCR nothing is left for an EMI, so no loan is possible. The cost must come from subsidy and the end user's contribution.";kind="cond"}
- else if(decided&&gap>0){result="REVISE FINANCING";why="With the subsidy fixed at "+E(subsidy)+", the end user must contribute "+E(self)+", which is "+E(gap)+" more than the "+E(avail)+" available.";kind="cond"}
+ else if(postProfit<=0){result="NOT VIABLE";why="Net available profit after the intervention is "+E(postProfit)+" a month, so the business cannot carry any repayment. Check the revenue, costs and expenses.";kind="no"}
+ else if(proposedLoan>0&&maxEmi<=0){result="NO REPAYMENT CAPACITY";why="After the stress haircut and DSCR nothing is left for an EMI, so no loan is possible. The cost must come from subsidy and the end user's contribution.";kind="cond"}
+ else if(decided&&gap>0){result="REVISE FINANCING";why="With the subsidy agreed at "+E(subsidy)+", the end user must contribute "+E(self)+", which is "+E(gap)+" more than the "+E(avail)+" available."+affLine;kind="cond"}
  else {result="FINANCING CAN BE CONSIDERED";kind="go";
-   why=decided?"Subsidy "+E(subsidy)+", bank loan "+E(loan)+" and end user contribution "+E(self)+". EMI "+E(emi)+" per month is within the maximum of "+E(maxEmi)+"."
-     :"Recommended subsidy "+E(recSubsidy)+" ("+P(capex?recSubsidy/capex:0)+" of cost) with a bank loan of "+E(loan)+" and contribution of "+E(self)+". EMI "+E(emi)+" per month.";}
- return {isNew,isExist,capex,preRev,postRev,preCost,postOpCost,maint,extra,postCost,preProfit,postProfit,improvement,share,repaymentBase,stressAmt,afterStress,maxEmi,effRate,r,n,affordableLoan,loanCap,avail,recLoan,recContrib,recSubsidy,decided,subsidy,loan,self,gap,limitedBy,emi,totalRepaid,totalInterest,bankBen,bankEq,result,why,kind};
+   why=decided?"Subsidy "+E(subsidy)+", bank loan "+E(loan)+" and end user contribution "+E(self)+". EMI "+E(emi)+" per month is within the maximum of "+E(maxEmi)+"."+affLine
+     :"Recommended subsidy "+E(recSubsidy)+" ("+P(capex?recSubsidy/capex:0)+" of cost) with a bank loan of "+E(loan)+" and contribution of "+E(self)+". EMI "+E(emi)+" per month."+affLine;}
+ return {isNew,isExist,capex,preRev,postRev,preCost,postOpCost,maint,extra,postCost,preProfit,postProfit,improvement,share,shareBase,repaymentBase,stressAmt,afterStress,maxEmi,effRate,r,n,affordableLoan,loanCap,avail,decided,agreedSubsidy,proposedLoan,emiProposed,loanAffordable,shortfall,recContrib,recSubsidy,subsidy,loan,self,baseContrib,gap,limitedBy,emi,totalRepaid,totalInterest,bankBen,bankEq,result,why,kind};
 }
 function scenarioCalc(sub,loanp,rate,years,contrib,m){
- const cap=num(S.capex);
- const effRate=Math.max(0,rate-S.intSub);
- const subsidy=Math.min(cap*sub,cap), loan=Math.min(cap*loanp,Math.max(0,cap-subsidy)), self=Math.max(0,cap-subsidy-loan);
- const emi=loan>0?pmt(effRate/12,years*12,loan):0;
- const affordable=emi<=m.maxEmi+0.01&&self<=contrib+0.01&&years<=S.life+0.0001;
+ const cap=R(num(S.capex));
+ const effRate=Math.max(0,rate-S.intSub), n=Math.max(1,Math.round(years*12));
+ const subsidy=R(Math.min(cap*sub,cap)), loan=R(Math.min(cap*loanp,Math.max(0,cap-subsidy))), self=Math.max(0,cap-subsidy-loan);
+ const emi=loan>0?R(pmt(effRate/12,n,loan)):0;
+ const affordable=emi<=m.maxEmi&&self<=contrib&&years<=S.life+0.0001;
  const reasons=[];
- if(emi>m.maxEmi+0.01) reasons.push("EMI "+E(emi)+" is above the maximum of "+E(m.maxEmi));
- if(self>contrib+0.01) reasons.push("contribution needed "+E(self)+" is above the "+E(contrib)+" available");
+ if(emi>m.maxEmi) reasons.push("EMI "+E(emi)+" is above the maximum of "+E(m.maxEmi));
+ if(self>contrib) reasons.push("contribution needed "+E(self)+" is above the "+E(contrib)+" available");
  if(years>S.life+0.0001) reasons.push("tenure is longer than the "+S.life+" years entered on page 1");
- return {subsidy,loan,self,emi,effRate,affordable,reasons,gap:Math.max(0,self-contrib)};
+ return {subsidy,loan,self,emi,effRate,n,affordable,reasons,gap:Math.max(0,self-contrib)};
 }
 
 /* ---------------- calculation steps (shown on page 1 and in the summary) ---------------- */
 function steps(m){
  const st=[];
  const add=(a,b,c,d)=>st.push([a,b,c,d]);
- add("Revenue after intervention","sum of post-intervention revenue lines",S.revenuePost.map(E).join(" + ")+" = "+E(m.postRev),E(m.postRev));
- add("Operating cost after intervention","sum of post-intervention cost lines",E(m.postOpCost),E(m.postOpCost));
- add("Maintenance on new solution","total cost × maintenance % ÷ 12",E(m.capex)+" × "+P(S.maintPct)+" ÷ 12 = "+E(m.maint),E(m.maint));
+ const sum=a=>a.map(x=>E(num(x))).join(" + ");
+ add("Revenue after intervention","sum of post-intervention revenue lines",sum(S.revenuePost)+" = "+E(m.postRev),E(m.postRev));
+ add("Operating cost after intervention","sum of post-intervention cost lines",sum(S.costsPost)+" = "+E(m.postOpCost),E(m.postOpCost));
+ add("Maintenance on new solution","total cost × maintenance % a year ÷ 12",E(m.capex)+" × "+P(S.maintPct)+" ÷ 12 = "+E(m.maint),E(m.maint));
  add(m.isNew?"Household and essential expenses":"Additional business expenses","entered monthly amount",E(m.extra),E(m.extra));
  add("Net available profit after intervention","revenue − operating cost − maintenance − expenses",E(m.postRev)+" − "+E(m.postOpCost)+" − "+E(m.maint)+" − "+E(m.extra)+" = "+E(m.postProfit),E(m.postProfit));
- if(!m.isNew) add("Profit before intervention","pre revenue − pre operating cost",E(m.preRev)+" − "+E(m.preCost)+" = "+E(m.preProfit),E(m.preProfit));
- if(m.isExist) add("Repayment source","additional profit = profit after − profit before (not below zero)",E(m.postProfit)+" − "+E(m.preProfit)+" = "+E(m.repaymentBase),E(m.repaymentBase));
- else add("Repayment source","net available profit × "+P(m.share)+" (not below zero)",E(Math.max(0,m.postProfit))+" × "+P(m.share)+" = "+E(m.repaymentBase),E(m.repaymentBase));
+ if(!m.isNew){
+  add("Profit before intervention","pre revenue − pre operating cost",E(m.preRev)+" − "+E(m.preCost)+" = "+E(m.preProfit),E(m.preProfit));
+  add("Additional profit","profit after − profit before (not below zero)",E(m.postProfit)+" − "+E(m.preProfit)+" = "+E(m.shareBase),E(m.shareBase));
+ }
+ add("Repayment source",(m.isExist?"additional profit":"net available profit (not below zero)")+" × repayment share %",E(m.shareBase)+" × "+P(m.share)+" = "+E(m.repaymentBase),E(m.repaymentBase));
  add("Stress haircut","repayment source × stress haircut %",E(m.repaymentBase)+" × "+P(S.stress)+" = "+E(m.stressAmt),E(m.stressAmt));
  add("Repayment source after stress haircut","repayment source − stress haircut",E(m.repaymentBase)+" − "+E(m.stressAmt)+" = "+E(m.afterStress),E(m.afterStress));
- add("Maximum affordable EMI","value after stress haircut ÷ DSCR",E(m.afterStress)+" ÷ "+S.dscr.toFixed(2)+" = "+E(m.maxEmi),E(m.maxEmi));
+ add("Maximum affordable EMI","value after stress haircut ÷ DSCR (rounded down)",E(m.afterStress)+" ÷ "+S.dscr.toFixed(2)+" = "+E(m.maxEmi),E(m.maxEmi));
  add("Effective interest rate","interest rate − interest subsidy",P(S.rate)+" − "+P(S.intSub)+" = "+P(m.effRate),P(m.effRate));
- add("Loan the end user can repay","PV(rate ÷ 12, tenure × 12, maximum EMI)","PV("+(m.r*100).toFixed(4)+"%, "+m.n+" months, "+E(m.maxEmi)+") = "+E(m.affordableLoan),E(m.affordableLoan));
+ add("Loan the end user can repay","PV(rate ÷ 12, months, maximum EMI), rounded down","PV("+(m.r*100).toFixed(4)+"%, "+m.n+" months, "+E(m.maxEmi)+") = "+E(m.affordableLoan),E(m.affordableLoan));
  add("Bank loan cap","total cost × bank loan %",E(m.capex)+" × "+P(S.loanPct)+" = "+E(m.loanCap),E(m.loanCap));
- add("Recommended subsidy","total cost − smaller of (loan the end user can repay, loan cap) − contribution available (not below zero)",E(m.capex)+" − "+E(m.recLoan)+" − "+E(m.recContrib)+" = "+E(m.recSubsidy),E(m.recSubsidy));
  if(m.decided){
-  add("Subsidy applied (decided)","total cost × subsidy %",E(m.capex)+" × "+P(S.subsidyPct)+" = "+E(m.subsidy),E(m.subsidy));
-  add("Bank loan","smallest of loan the end user can repay, loan cap and cost left after subsidy","min("+E(m.affordableLoan)+", "+E(m.loanCap)+", "+E(Math.max(0,m.capex-m.subsidy))+") = "+E(m.loan),E(m.loan));
-  add("End user contribution required","total cost − subsidy − bank loan",E(m.capex)+" − "+E(m.subsidy)+" − "+E(m.loan)+" = "+E(m.self),E(m.self));
+  add("Subsidy (agreed)","total cost × subsidy %",E(m.capex)+" × "+P(S.subsidyPct)+" = "+E(m.agreedSubsidy),E(m.agreedSubsidy));
+  add("Proposed bank loan","smaller of loan cap and cost left after the agreed subsidy","min("+E(m.loanCap)+", "+E(m.capex)+" − "+E(m.agreedSubsidy)+") = "+E(m.proposedLoan),E(m.proposedLoan));
+ } else add("Proposed bank loan","loan cap (no subsidy agreed yet)",E(m.loanCap),E(m.proposedLoan));
+ add("EMI on proposed loan","PMT(rate ÷ 12, months, proposed loan)","PMT("+(m.r*100).toFixed(4)+"%, "+m.n+" months, "+E(m.proposedLoan)+") = "+E(m.emiProposed),E(m.emiProposed));
+ add("Is the proposed loan affordable?","EMI on proposed loan ≤ maximum affordable EMI",E(m.emiProposed)+" ≤ "+E(m.maxEmi)+" ?",m.loanAffordable?"Yes":"No");
+ add("Bank loan","smaller of proposed loan and loan the end user can repay","min("+E(m.proposedLoan)+", "+E(m.affordableLoan)+") = "+E(m.loan),E(m.loan));
+ add("Loan shortfall","proposed loan − bank loan",E(m.proposedLoan)+" − "+E(m.loan)+" = "+E(m.shortfall),E(m.shortfall));
+ add("Subsidy (recommended)","total cost − bank loan − contribution available (not below zero)",E(m.capex)+" − "+E(m.loan)+" − "+E(m.recContrib)+" = "+E(m.recSubsidy),E(m.recSubsidy));
+ if(m.decided){
+  add("End user contribution required","total cost − agreed subsidy − bank loan",E(m.capex)+" − "+E(m.subsidy)+" − "+E(m.loan)+" = "+E(m.self),E(m.self));
+  add("of which, to make the loan affordable","loan shortfall",E(m.shortfall),E(m.shortfall));
   add("Contribution gap","contribution required − contribution available (not below zero)",E(m.self)+" − "+E(m.avail)+" = "+E(m.gap),E(m.gap));
  } else {
-  add("Subsidy applied (not decided)","recommended subsidy is used",E(m.recSubsidy),E(m.subsidy));
-  add("Bank loan","smaller of loan the end user can repay and loan cap","min("+E(m.affordableLoan)+", "+E(m.loanCap)+") = "+E(m.loan),E(m.loan));
-  add("End user contribution","contribution available, up to the cost left after the loan","min("+E(m.avail)+", "+E(Math.max(0,m.capex-m.loan))+") = "+E(m.self),E(m.self));
+  add("Subsidy applied","recommended subsidy is used (no subsidy agreed yet)",E(m.recSubsidy),E(m.subsidy));
+  add("End user contribution","contribution available, up to the cost left after the loan","min("+E(m.avail)+", "+E(m.capex)+" − "+E(m.loan)+") = "+E(m.self),E(m.self));
  }
- add("Estimated EMI","PMT(rate ÷ 12, tenure × 12, bank loan)","PMT("+(m.r*100).toFixed(4)+"%, "+m.n+" months, "+E(m.loan)+") = "+E(m.emi),E(m.emi));
- add("Total repaid and interest","EMI × months; total repaid − loan",E(m.emi)+" × "+m.n+" = "+E(m.totalRepaid)+"; interest "+E(m.totalInterest),E(m.totalInterest));
+ add("Estimated EMI","PMT(rate ÷ 12, months, bank loan)","PMT("+(m.r*100).toFixed(4)+"%, "+m.n+" months, "+E(m.loan)+") = "+E(m.emi),E(m.emi));
+ add("Total repaid","EMI × months",E(m.emi)+" × "+m.n+" = "+E(m.totalRepaid),E(m.totalRepaid));
+ add("Total interest","total repaid − bank loan",E(m.totalRepaid)+" − "+E(m.loan)+" = "+E(m.totalInterest),E(m.totalInterest));
  return st;
 }
 function stepsTable(m){
- return `<table class="simple-input-table steps"><thead><tr><th>#</th><th>Step</th><th>Formula</th><th>Working</th><th>Result</th></tr></thead><tbody>${steps(m).map((s,i)=>`<tr${/EMI|Recommended subsidy|Bank loan$/.test(s[0])?' class="hl"':""}><td>${i+1}</td><td>${esc(s[0])}</td><td>${esc(s[1])}</td><td class="num">${esc(s[2])}</td><td class="num"><b>${esc(s[3])}</b></td></tr>`).join("")}</tbody></table>`;
+ return `<table class="simple-input-table steps"><thead><tr><th>#</th><th>Step</th><th>Formula</th><th>Working</th><th>Result</th></tr></thead><tbody>${steps(m).map((s,i)=>`<tr${/^(Maximum affordable EMI|Estimated EMI|Subsidy \(recommended\)|Bank loan|Is the proposed loan affordable\?)$/.test(s[0])?' class="hl"':""}><td>${i+1}</td><td>${esc(s[0])}</td><td>${esc(s[1])}</td><td class="num">${esc(s[2])}</td><td class="num"><b>${esc(s[3])}</b></td></tr>`).join("")}</tbody></table>`;
 }
 
 /* ---------------- page 1 inputs ---------------- */
@@ -618,7 +638,9 @@ function buildFinance(m){
  <tr><td>Tenure</td><td><input id="life" type="number" min="0.01" max="99.99" step="0.01" inputmode="decimal" value="${S.life}"></td><td>years</td></tr>
  <tr><td>Bank loan</td><td>${pctInput("loanPct",S.loanPct)}</td><td>% of cost, the most the bank will lend</td></tr>
  <tr><td>Beneficiary contribution available</td><td><input id="contribAvailable" type="number" min="0" step="0.01" inputmode="decimal" value="${S.contribAvailable||0}"></td><td>₹</td></tr>
- <tr><td>New business repayment share</td><td><input type="number" value="80" readonly></td><td>% of net available profit (fixed at 80%)</td></tr>
+ ${S.status==="Existing business"
+   ?`<tr><td>Repayment share (existing business)</td><td>${pctInput("existRepayShare",S.existRepayShare)}</td><td>% of additional profit used as the repayment source (100 = all of it)</td></tr>`
+   :`<tr><td>Repayment share (new business)</td><td>${pctInput("newRepayShare",S.newRepayShare)}</td><td>% of net available profit used as the repayment source (80 by default)</td></tr>`}
  <tr><td>Maintenance on new solution</td><td>${pctInput("maintPct",S.maintPct)}</td><td>% of total cost a year</td></tr>
  </tbody></table>
 
@@ -626,8 +648,11 @@ function buildFinance(m){
  <table class="simple-input-table"><thead><tr><th>Item</th><th>Particulars</th><th>Units</th></tr></thead><tbody>
  <tr><td>Is the subsidy decided?</td><td><select id="subsidyDecided"><option ${!decided?"selected":""}>No</option><option ${decided?"selected":""}>Yes</option></select></td><td>No: the tool recommends a subsidy. Yes: the tool works out the end user contribution</td></tr>
  <tr><td>Programme subsidy</td><td>${decided?pctInput("subsidyPct",S.subsidyPct):`<input type="text" class="numeric-input" readonly value="${pctIn(m.capex?m.recSubsidy/m.capex:0)}">`}</td><td>${decided?"% of cost, as decided":"% of cost, recommended (enter your own by choosing Yes above)"}</td></tr>
- <tr><td>Recommended subsidy</td><td><input type="text" class="numeric-input" readonly value="${E(m.recSubsidy)}"></td><td>₹, based on repayment capacity and contribution available</td></tr>
- ${decided?`<tr><td>End user contribution required</td><td><input type="text" class="numeric-input" readonly value="${E(m.self)}"></td><td>₹, cost left after the fixed subsidy and the bank loan${m.gap>0?` (short by ${E(m.gap)})`:""}</td></tr>`:""}
+ <tr><td>Subsidy (agreed)</td><td><input type="text" class="numeric-input" readonly value="${decided?E(m.agreedSubsidy):"Not agreed"}"></td><td>₹</td></tr>
+ <tr><td>Subsidy (recommended)</td><td><input type="text" class="numeric-input" readonly value="${E(m.recSubsidy)}"></td><td>₹, based on repayment capacity and contribution available</td></tr>
+ <tr><td>Is the proposed loan affordable?</td><td><input type="text" class="numeric-input" readonly value="${m.loanAffordable?"Yes":"No"}"></td><td>Proposed loan ${E(m.proposedLoan)}, EMI ${E(m.emiProposed)} against a maximum of ${E(m.maxEmi)}</td></tr>
+ ${!m.loanAffordable?`<tr><td>Extra end user contribution to make the loan affordable</td><td><input type="text" class="numeric-input" readonly value="${E(m.shortfall)}"></td><td>₹, ${decided?"added to the end user contribution":"covered by the recommended subsidy, or by the end user if the subsidy stays lower"}</td></tr>`:""}
+ ${decided?`<tr><td>End user contribution required</td><td><input type="text" class="numeric-input" readonly value="${E(m.self)}"></td><td>₹, cost left after the agreed subsidy and the bank loan${m.gap>0?` (short by ${E(m.gap)})`:""}</td></tr>`:""}
  </tbody></table>
 
  <div class="table-title">Assessment factors</div>
@@ -648,7 +673,7 @@ function buildFinance(m){
  rate.oninput=()=>{let v=rate.value.replace(/[^0-9.]/g,"");const first=v.indexOf(".");if(first>=0)v=v.slice(0,first+1)+v.slice(first+1).replace(/\./g,"");if(v.includes(".")){const [a,b]=v.split(".");v=(a||"").slice(0,2)+"."+(b||"").slice(0,2)}else v=v.slice(0,2);rate.value=v;S.rate=parseRateText(v)/100;save()};
  rate.onblur=()=>{S.rate=parseRateText(rate.value)/100;save();render()};
  [["life",v=>Math.min(99.99,Math.max(0.01,v))],["contribAvailable",v=>Math.max(0,v)],["dscr",v=>Math.max(1,v)]].forEach(([k,f])=>{const el=document.getElementById(k);el.oninput=()=>{const v=parseFloat(el.value);if(Number.isFinite(v)){S[k]=f(v);save()}};el.onblur=()=>render()});
- [["intSub",.9999],["loanPct",1],["maintPct",1],["stress",.99],["subsidyPct",1],["bankBenPct",1],["bankEqPct",1]].forEach(([k,max])=>{const el=document.getElementById(k);if(!el)return;el.oninput=()=>{S[k]=Math.max(0,Math.min(max,(parseFloat(el.value)||0)/100));save()};el.onblur=()=>render()});
+ [["newRepayShare",1],["existRepayShare",1],["intSub",.9999],["loanPct",1],["maintPct",1],["stress",.99],["subsidyPct",1],["bankBenPct",1],["bankEqPct",1]].forEach(([k,max])=>{const el=document.getElementById(k);if(!el)return;el.oninput=()=>{S[k]=Math.max(0,Math.min(max,(parseFloat(el.value)||0)/100));save()};el.onblur=()=>render()});
  document.getElementById("subsidyDecided").onchange=e=>{S.subsidyDecided=e.target.value;save();render()};
  ["bankBenBase","bankEqBase"].forEach(k=>document.getElementById(k).onchange=e=>{S[k]=e.target.value;save();render()});
 }
@@ -656,15 +681,15 @@ function renderMetrics(m){
  document.getElementById("metrics").innerHTML=[
  ["Profit before / month",m.isNew?"N/A":E(m.preProfit),m.isNew?"New business":"Before solution"],
  ["Net available profit / month",E(m.postProfit),"After costs, maintenance and expenses"],
- ["Repayment source / month",E(m.repaymentBase),m.isExist?"Additional profit":"80% of net available profit"],
- ["After stress haircut",E(m.afterStress),P(S.stress)+" haircut of "+E(m.stressAmt)],
- ["Maximum affordable EMI",E(m.maxEmi),"After haircut ÷ DSCR "+S.dscr.toFixed(2)],
- ["Loan the end user can repay",E(m.affordableLoan),"At "+P(m.effRate)+" over "+S.life+" years"],
- ["Recommended subsidy",E(m.recSubsidy),P(m.capex?m.recSubsidy/m.capex:0)+" of cost, from repayment capacity"],
- ["Subsidy applied",E(m.subsidy),m.decided?"Subsidy decided at "+P(S.subsidyPct):"Recommended subsidy used"],
+ ["Repayment source / month",E(m.repaymentBase),P(m.share)+" of "+(m.isExist?"additional profit ":"net available profit ")+E(m.shareBase)],
+ ["After stress haircut",E(m.afterStress),E(m.repaymentBase)+" less "+P(S.stress)+" haircut ("+E(m.stressAmt)+")"],
+ ["Maximum affordable EMI",E(m.maxEmi),E(m.afterStress)+" ÷ DSCR "+S.dscr.toFixed(2)],
+ ["Loan the end user can repay",E(m.affordableLoan),"At "+P(m.effRate)+" over "+m.n+" months"],
+ ["Subsidy (agreed)",m.decided?E(m.agreedSubsidy):"Not agreed",m.decided?P(S.subsidyPct)+" of cost":"Choose Yes under Subsidy to enter one"],
+ ["Subsidy (recommended)",E(m.recSubsidy),P(m.capex?m.recSubsidy/m.capex:0)+" of cost, from repayment capacity"],
+ ["Is the proposed loan affordable?",m.loanAffordable?"Yes":"No","Proposed loan "+E(m.proposedLoan)+", EMI "+E(m.emiProposed)+(m.loanAffordable?"":", extra contribution needed "+E(m.shortfall))],
  ["Bank loan",E(m.loan),"Limited by "+m.limitedBy],
- ["End user contribution",E(m.self),m.decided?"Required with the fixed subsidy":"From contribution available"],
- ["Contribution gap",E(m.gap),"Against "+E(m.avail)+" available"],
+ ["End user contribution",E(m.self),m.decided?(m.gap>0?"Short by "+E(m.gap)+" against "+E(m.avail)+" available":"Covered by the "+E(m.avail)+" available"):"From contribution available"],
  ["Estimated EMI",E(m.emi),"Per month at "+P(m.effRate)]
  ].map(x=>`<div class="metric"><div class="label">${x[0]}</div><div class="value">${x[1]}</div><div class="sub">${x[2]}</div></div>`).join("");
  document.getElementById("decision").innerHTML=`<h3>${m.result}</h3><p>${esc(m.why)}</p>`;
@@ -727,6 +752,18 @@ function report(){
  ops.push([m.isNew?"Household and essential expenses":"Additional business expenses","",E(m.extra),""]);
  return {m,sections:[
   {title:"Result",cols:["Item","Value"],rows:[["Assessment result",m.result],["Explanation",m.why]]},
+  {title:"Subsidy and loan affordability",cols:["Item","Value"],rows:[
+    ["Subsidy (agreed)",m.decided?E(m.agreedSubsidy)+" ("+P(S.subsidyPct)+" of cost)":"Not agreed"],
+    ["Subsidy (recommended)",E(m.recSubsidy)+" ("+P(m.capex?m.recSubsidy/m.capex:0)+" of cost)"],
+    ["Proposed bank loan",E(m.proposedLoan)+" ("+P(m.capex?m.proposedLoan/m.capex:0)+" of cost)"],
+    ["EMI on proposed loan / month",E(m.emiProposed)],
+    ["Maximum affordable EMI / month",E(m.maxEmi)],
+    ["Is the loan affordable?",m.loanAffordable?"Yes":"No"],
+    ["Largest loan the end user can repay",E(m.affordableLoan)],
+    ["Extra end user contribution needed to make the loan affordable",m.loanAffordable?"0 (not needed)":E(m.shortfall)+(m.decided?"":" (covered by the recommended subsidy, or by the end user if the subsidy stays lower)")],
+    ["Total end user contribution required",m.decided?E(m.self)+" (cost "+E(m.capex)+" − agreed subsidy "+E(m.subsidy)+" − bank loan "+E(m.loan)+")":E(m.self)+" (with the recommended subsidy)"],
+    ["Contribution available",E(m.avail)],
+    ["Contribution gap",E(m.gap)]]},
   {title:"Beneficiary and solution",cols:["Field","Value"],rows:[["Beneficiary / enterprise",S.name],["Business status",S.status],["Solution category",S.category],["Sub-category",S.subcategory],["Solution model",S.solution],["Other solution",S.other],["Other equipment",S.equipment],["Location",S.location],["Contact number",S.phone?(S.phoneCountryCode||"+91")+" "+S.phone:""],["Date of assessment",S.date],["Assessed by",S.officer]]},
   {title:"Readiness",cols:["Question","Answer"],rows:ELIGQ.map((q,i)=>[q,yn(S.elig[i])])},
   {title:"Monthly operating values (inputs)",cols:["Line","Pre-intervention / month","Post-intervention / month","Change"],rows:ops},
@@ -734,12 +771,12 @@ function report(){
     ["Main solution / machine cost",E(S.solutionCost)],["Solar / energy system cost",E(S.energyCost)],["Other capital costs",E(S.otherCapitalCost)],["Total solution cost",E(m.capex)],
     ["Interest rate",P(S.rate)],["Interest subsidy",P(S.intSub)],["Effective interest rate",P(m.effRate)],["Tenure (years)",String(S.life)],
     ["Bank loan share (maximum)",P(S.loanPct)],["Is the subsidy decided?",S.subsidyDecided],["Programme subsidy entered",S.subsidyDecided==="Yes"?P(S.subsidyPct):"Not decided"],
-    ["Beneficiary contribution available",E(S.contribAvailable)],["New business repayment share",P(S.newRepayShare)],["Maintenance (% of cost a year)",P(S.maintPct)],
+    ["Beneficiary contribution available",E(S.contribAvailable)],[m.isExist?"Repayment share of additional profit":"Repayment share of net available profit",P(m.share)],["Maintenance (% of cost a year)",P(S.maintPct)],
     ["Stress haircut",P(S.stress)],["DSCR",S.dscr.toFixed(2)]]},
   {title:"Calculation steps",cols:["#","Step","Formula","Working","Result"],rows:steps(m).map((s,i)=>[String(i+1),...s]),steps:true},
   {title:"Financing outcome",cols:["Item","Value"],rows:[
     ["Maximum affordable EMI / month",E(m.maxEmi)],["Loan the end user can repay",E(m.affordableLoan)],
-    ["Recommended subsidy",E(m.recSubsidy)+" ("+P(m.capex?m.recSubsidy/m.capex:0)+" of cost)"],["Subsidy applied",E(m.subsidy)+" ("+P(m.capex?m.subsidy/m.capex:0)+" of cost)"],
+    ["Subsidy applied",E(m.subsidy)+" ("+P(m.capex?m.subsidy/m.capex:0)+" of cost)"],
     ["Bank loan",E(m.loan)+" ("+P(m.capex?m.loan/m.capex:0)+" of cost)"],["Bank loan limited by",m.limitedBy],
     ["End user contribution",E(m.self)+" ("+P(m.capex?m.self/m.capex:0)+" of cost)"],["Contribution available",E(m.avail)],["Contribution gap",E(m.gap)],
     ["Estimated EMI / month",E(m.emi)],["Total repaid over tenure",E(m.totalRepaid)],["Total interest",E(m.totalInterest)]]},
@@ -763,8 +800,8 @@ function exec(){
  <div class="print-only print-head"><h1>Global Hubs - Financial Analysis Tool</h1><p>Assessment summary for ${esc(S.name||"unnamed beneficiary")} · ${esc(S.date||"")} · printed ${new Date().toISOString().slice(0,10)}</p></div>
  <div class="decision is-${m.kind}"><h3>${m.result}</h3><p>${esc(m.why)}</p></div>
  <div class="summary-grid" style="margin-top:12px">
- ${metric("Profit change / month",E(m.improvement),"After minus before")}${metric("Maximum EMI",E(m.maxEmi),"After stress haircut ÷ DSCR")}${metric("Estimated EMI",E(m.emi),"On the bank loan")}
- ${metric("Recommended subsidy",E(m.recSubsidy),P(m.capex?m.recSubsidy/m.capex:0)+" of cost")}${metric("Bank loan",E(m.loan),"Limited by "+m.limitedBy)}${metric("End user contribution",E(m.self),m.gap>0?"Short by "+E(m.gap):"Covered")}
+ ${metric("Subsidy (agreed)",m.decided?E(m.agreedSubsidy):"Not agreed",m.decided?P(S.subsidyPct)+" of cost":"No subsidy agreed yet")}${metric("Subsidy (recommended)",E(m.recSubsidy),P(m.capex?m.recSubsidy/m.capex:0)+" of cost")}${metric("Is the loan affordable?",m.loanAffordable?"Yes":"No","Proposed loan "+E(m.proposedLoan)+", EMI "+E(m.emiProposed)+" against "+E(m.maxEmi))}
+ ${metric("Extra contribution to make the loan affordable",m.loanAffordable?"0":E(m.shortfall),m.loanAffordable?"Not needed":"Proposed loan "+E(m.proposedLoan)+" − largest affordable loan "+E(m.affordableLoan))}${metric("Bank loan",E(m.loan),"EMI "+E(m.emi)+" per month")}${metric("End user contribution",E(m.self),m.gap>0?"Short by "+E(m.gap):"Covered by the amount available")}
  </div>
  ${sections.slice(1).map(table).join("")}`;
 }
