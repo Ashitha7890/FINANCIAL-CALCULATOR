@@ -639,8 +639,8 @@ function buildFinance(m){
  <tr><td>Bank loan</td><td>${pctInput("loanPct",S.loanPct)}</td><td>% of cost, the most the bank will lend</td></tr>
  <tr><td>Beneficiary contribution available</td><td><input id="contribAvailable" type="number" min="0" step="0.01" inputmode="decimal" value="${S.contribAvailable||0}"></td><td>₹</td></tr>
  ${S.status==="Existing business"
-   ?`<tr><td>Repayment share (existing business)</td><td>${pctInput("existRepayShare",S.existRepayShare)}</td><td>% of additional profit used as the repayment source (100 = all of it)</td></tr>`
-   :`<tr><td>Repayment share (new business)</td><td>${pctInput("newRepayShare",S.newRepayShare)}</td><td>% of net available profit used as the repayment source (80 by default)</td></tr>`}
+   ?`<tr><td>Repayment share</td><td>${pctInput("existRepayShare",S.existRepayShare)}</td><td>% of additional profit used for repayment (100 by default, editable)</td></tr>`
+   :`<tr><td>Repayment share</td><td>${pctInput("newRepayShare",S.newRepayShare)}</td><td>% of net available profit used for repayment (80 by default, editable)</td></tr>`}
  <tr><td>Maintenance on new solution</td><td>${pctInput("maintPct",S.maintPct)}</td><td>% of total cost a year</td></tr>
  </tbody></table>
 
